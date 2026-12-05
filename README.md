@@ -1,5 +1,12 @@
 # SnapOrthoBackend
 
+> **Retired 2026-12-05.** This Vapor server no longer runs. Its routes were ported to
+> Next.js on Vercel (`snaportho-web`, `/api/device/register`, `/api/notifications/*`,
+> `/api/admin/notifications/*`, `/api/admin/push/test`, `/api/video-access`,
+> `/api/brobot/avg-time`). nginx on the EC2 box forwards the old `api.snap-ortho.com`
+> paths there so installed app builds keep working. The last deployed build was `9d124f3`.
+> Unshipped notification-pilot work is on branch `wip/notification-pilot-2026-08`.
+
 💧 A project built with the Vapor web framework.
 
 ## Getting Started
