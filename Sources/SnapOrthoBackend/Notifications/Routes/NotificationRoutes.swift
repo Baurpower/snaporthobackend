@@ -22,6 +22,13 @@ struct DeregisterDeviceRequest: Content {
     let environment: String?   // required for unambiguous invalidation; defaults rejected if ambiguous
 }
 
+struct NotificationInteractionRequest: Content {
+    let deliveryAttemptId: UUID
+    let action: NotificationInteraction.InteractionAction
+    let appVersion: String?
+    let occurredAt: Date?
+}
+
 struct UpdatePreferencesRequest: Content {
     let preferences: [PreferenceUpdate]
 
@@ -71,6 +78,7 @@ func registerNotificationRoutes(_ app: Application) throws {
 
     // ───────── DELETE /notifications/device-token ─────────
     app.delete("notifications", "device-token") { req async throws -> HTTPStatus in
+        let userID = try await req.verifiedSupabaseUserId()
         let payload = try req.content.decode(DeregisterDeviceRequest.self)
         let tokenHash = UserDeviceToken.hash(payload.deviceToken)
         guard let environment = payload.environment.flatMap({ APNSDeviceEnvironment.parse($0)?.rawValue }) else {
@@ -81,6 +89,7 @@ func registerNotificationRoutes(_ app: Application) throws {
         let device = try await UserDeviceToken.query(on: db)
             .filter(\.$tokenHash == tokenHash)
             .filter(\.$environment == environment)
+            .filter(\.$userId == userID)
             .first()
 
         if let device = device, device.invalidatedAt == nil {
@@ -90,6 +99,45 @@ func registerNotificationRoutes(_ app: Application) throws {
         }
 
         return .ok  // idempotent — success even if already invalidated or not found
+    }
+
+    // ───────── POST /notifications/interactions ─────────
+    app.post("notifications", "interactions") { req async throws -> HTTPStatus in
+        let userID = try await req.verifiedSupabaseUserId()
+        let payload = try req.content.decode(NotificationInteractionRequest.self)
+        let db = req.db(.notifications)
+
+        guard let attempt = try await NotificationDeliveryAttempt.find(payload.deliveryAttemptId, on: db),
+              attempt.userId == userID,
+              attempt.status == .sent else {
+            throw Abort(.notFound, reason: "Notification delivery was not found")
+        }
+
+        if try await NotificationInteraction.query(on: db)
+            .filter(\.$deliveryAttempt.$id == payload.deliveryAttemptId)
+            .filter(\.$action == payload.action)
+            .first() != nil {
+            return .ok
+        }
+
+        let interaction = NotificationInteraction(
+            deliveryAttemptId: payload.deliveryAttemptId,
+            userId: userID,
+            action: payload.action,
+            appVersion: payload.appVersion
+        )
+        do {
+            try await interaction.create(on: db)
+        } catch {
+            // A concurrent retry may win the unique (delivery_attempt_id, action) race.
+            if try await NotificationInteraction.query(on: db)
+                .filter(\.$deliveryAttempt.$id == payload.deliveryAttemptId)
+                .filter(\.$action == payload.action)
+                .first() == nil {
+                throw error
+            }
+        }
+        return .created
     }
 
     // ───────── GET /notifications/preferences ─────────

@@ -39,7 +39,8 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
     static func process(
         application app: Application,
         limit: Int,
-        database databaseOverride: (any Database)? = nil
+        database databaseOverride: (any Database)? = nil,
+        pilotKey: String? = nil
     ) async throws {
         let logger = app.logger
 
@@ -72,6 +73,20 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
         for (userId, candidates) in byUser {
             let state = try await fetchOrCreateUserState(userId: userId, db: db)
 
+            if let pilotKey {
+                let isTreatment = try await GrowthNotificationEligibility.isTreatmentUser(
+                    userId: userId, pilotKey: pilotKey, db: db
+                )
+                guard isTreatment else {
+                    for candidate in candidates {
+                        candidate.status = .superseded
+                        try await candidate.update(on: db)
+                    }
+                    blockedByHoldout += candidates.count
+                    continue
+                }
+            }
+
             if state.isHoldout || state.isAllGrowthHoldout {
                 for candidate in candidates {
                     candidate.status = .superseded
@@ -90,6 +105,12 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
 
             let winnerCategory = NotificationCategory(rawValue: winner.category) ?? .system
 
+            let rollingCapReached = try await GrowthNotificationEligibility.hasSuccessfulGrowthSend(
+                userId: userId,
+                since: now.addingTimeInterval(-GrowthNotificationEligibility.rollingCap),
+                db: db
+            )
+
             let withinDailyCap = CandidateRanking.canSendRespectingDailyCap(
                 category: winnerCategory, sendsToday: state.sendsToday
             )
@@ -98,7 +119,8 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
                 sendsThisWeek: state.sendsThisWeek, conversionSendsThisWeek: 0
             )
 
-            guard withinDailyCap, withinWeeklyCap else {
+            guard withinDailyCap, withinWeeklyCap,
+                  winnerCategory.bypassesFrequencyCap || !rollingCapReached else {
                 for candidate in candidates {
                     candidate.status = .cooldownBlocked
                     try await candidate.update(on: db)
@@ -114,6 +136,8 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
             let notificationType = winner.notificationType ?? winner.sourceType
 
             do {
+                winner.status = .processing
+                try await winner.update(on: db)
                 let svc = app.notificationService
                 let sendResult = try await svc.sendToUser(
                     userID: userId,
@@ -125,27 +149,38 @@ struct ProcessScheduledNotificationsCommand: AsyncCommand {
                     db: db
                 )
 
-                winner.status = .sent
-                try await winner.update(on: db)
-
-                state.sendsToday += 1
-                state.sendsThisWeek += 1
-                state.lastSentAt = now
-                state.lastSentCategory = winner.category
-                try await state.update(on: db)
-
                 if sendResult.sent > 0 {
+                    winner.status = .sent
+                    try await winner.update(on: db)
+                    if !winnerCategory.bypassesFrequencyCap {
+                        state.sendsToday += 1
+                        state.sendsThisWeek += 1
+                        state.lastSentAt = now
+                        state.lastSentCategory = winner.category
+                        try await state.update(on: db)
+                    }
+                    if let pilotKey,
+                       let enrollment = try await NotificationPilotEnrollment.query(on: db)
+                        .filter(\.$userId == userId)
+                        .filter(\.$pilotKey == pilotKey)
+                        .first() {
+                        enrollment.firstSendAt = enrollment.firstSendAt ?? now
+                        enrollment.lastSendAt = now
+                        try await enrollment.update(on: db)
+                    }
                     sent += 1
                     logger.info("✅ User \(userId): sent \(notificationType) (delivered to \(sendResult.sent) device(s))")
                 } else {
-                    // sendToUser may legitimately deliver to zero devices (e.g. all skipped by
-                    // preference re-check, or no active devices at send time) — the candidate
-                    // is still marked sent because dispatch was attempted; the reason is
-                    // visible in notification_delivery_attempts.
+                    // A preference re-check, missing active device, or APNs failure can produce
+                    // zero accepted devices. Preserve that outcome and do not consume the cap.
+                    winner.status = sendResult.failed > 0 ? .failed : .skipped
+                    try await winner.update(on: db)
                     failedToSend += 1
                     logger.warning("⚠️ User \(userId): dispatched \(notificationType) but 0 devices received it (sent=0 failed=\(sendResult.failed) skipped=\(sendResult.skipped))")
                 }
             } catch {
+                winner.status = .failed
+                try? await winner.update(on: db)
                 failedToSend += 1
                 logger.error("❌ User \(userId): failed to dispatch \(notificationType): \(error)")
             }

@@ -71,7 +71,10 @@ final class NotificationCandidate: Model, @unchecked Sendable {
 
     enum CandidateStatus: String, Codable, Sendable {
         case pending
+        case processing
         case sent
+        case failed
+        case skipped
         case expired
         case superseded
         case cooldownBlocked = "cooldown_blocked"

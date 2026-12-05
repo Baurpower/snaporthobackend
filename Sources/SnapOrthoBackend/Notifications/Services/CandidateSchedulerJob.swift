@@ -9,6 +9,23 @@ struct NotificationAutomationConfig: Sendable {
     let generationLimit: Int
     let dispatchLimit: Int
     let interval: TimeAmount
+    let pilotKey: String?
+
+    init(
+        enabled: Bool,
+        dryRun: Bool,
+        generationLimit: Int,
+        dispatchLimit: Int,
+        interval: TimeAmount,
+        pilotKey: String? = nil
+    ) {
+        self.enabled = enabled
+        self.dryRun = dryRun
+        self.generationLimit = generationLimit
+        self.dispatchLimit = dispatchLimit
+        self.interval = interval
+        self.pilotKey = pilotKey
+    }
 
     static func load() -> Self {
         Self(
@@ -22,7 +39,8 @@ struct NotificationAutomationConfig: Sendable {
             ),
             interval: .minutes(Int64(parsePositiveInt(
                 Environment.get("NOTIFICATION_AUTOMATION_INTERVAL_MINUTES"), default: 15
-            )))
+            ))),
+            pilotKey: Environment.get("NOTIFICATION_PILOT_KEY")?.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
@@ -95,7 +113,8 @@ final class CandidateSchedulerJob: LifecycleHandler, Sendable {
                 dryRun: true,
                 generationLimit: 100,
                 dispatchLimit: 50,
-                interval: .minutes(15)
+                interval: .minutes(15),
+                pilotKey: nil
             )
 
         do {
@@ -159,7 +178,8 @@ final class CandidateSchedulerJob: LifecycleHandler, Sendable {
             let environment = runtime?.defaultEnvironment ?? "production"
             let generator = LearningCandidateGenerator(
                 apnsEnvironment: environment,
-                logger: application.logger
+                logger: application.logger,
+                pilotKey: config.pilotKey
             )
 
             let result = try await generator.run(
@@ -179,7 +199,8 @@ final class CandidateSchedulerJob: LifecycleHandler, Sendable {
             try await ProcessScheduledNotificationsCommand.process(
                 application: application,
                 limit: config.dispatchLimit,
-                database: transaction
+                database: transaction,
+                pilotKey: config.pilotKey
             )
         }
     }

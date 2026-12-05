@@ -26,6 +26,7 @@ import FluentPostgresDriver
 struct LearningCandidateGenerator {
     let apnsEnvironment: String
     let logger: Logger
+    var pilotKey: String? = nil
 
     // MARK: - Result
 
@@ -117,6 +118,15 @@ struct LearningCandidateGenerator {
     private func evaluate(
         userId: UUID, db: any Database, dryRun: Bool, now: Date, result: inout Result
     ) async throws {
+        if let pilotKey {
+            let isTreatment = try await GrowthNotificationEligibility.isTreatmentUser(
+                userId: userId, pilotKey: pilotKey, db: db
+            )
+            guard isTreatment else {
+                result.skippedHoldout += 1
+                return
+            }
+        }
         // Re-verify there's still at least one active token for this exact user (defensive —
         // the audience query already guarantees this, but keeps this function correct if
         // ever called directly with an arbitrary user id, e.g. from --user-id).
@@ -140,6 +150,16 @@ struct LearningCandidateGenerator {
 
         if state.isHoldout || state.isAllGrowthHoldout {
             result.skippedHoldout += 1
+            return
+        }
+
+
+        if try await GrowthNotificationEligibility.hasSuccessfulGrowthSend(
+            userId: userId,
+            since: now.addingTimeInterval(-GrowthNotificationEligibility.rollingCap),
+            db: db
+        ) {
+            result.skippedCapReached += 1
             return
         }
 

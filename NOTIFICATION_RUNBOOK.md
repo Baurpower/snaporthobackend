@@ -111,6 +111,7 @@ learning candidates and dispatch due candidates. Automation is opt-in:
 | `NOTIFICATION_AUTOMATION_INTERVAL_MINUTES` | `15` | Scheduler cadence |
 | `NOTIFICATION_GENERATION_LIMIT` | `100` | Maximum users evaluated per cycle |
 | `NOTIFICATION_DISPATCH_LIMIT` | `50` | Maximum due candidate rows fetched per cycle |
+| `NOTIFICATION_PILOT_KEY` | unset | Frozen pilot cohort; required whenever production automation is enabled |
 
 When fully enabled, each cycle acquires a transaction-scoped Postgres advisory
 lock, generates candidates, and processes due candidates. If another Vapor
@@ -118,9 +119,34 @@ instance holds the lock, the cycle exits without generating or sending. The lock
 is automatically released when the transaction completes, the connection is
 lost, or the process exits. A failed cycle is retried at the next interval.
 
-The existing preference, holdout, cooldown, daily/weekly cap, ranking, and APNs
+The existing preference, holdout, cooldown, rolling seven-day cap, ranking, and APNs
 checks remain in force. Manual generation and processing commands remain
 available for diagnostics. Never test scheduling through the broadcast route.
+
+Non-system notifications are limited to one APNs-accepted user-level delivery in any
+rolling 168-hour window. Failed and skipped sends do not consume the allowance. The
+dispatch pass rechecks the delivery ledger immediately before sending; calendar week
+boundaries cannot reset this limit.
+
+### Freeze the 100-user pilot
+
+The enrollment command requires 100 authenticated production users with a token seen in
+the last 90 days, a profile, notification permission, no permanent holdout, and no
+successful growth send in the preceding seven days. It deterministically freezes exactly
+20 holdout and 80 treatment users. It is dry-run by default:
+
+```bash
+swift run SnapOrthoBackend enroll-notification-pilot \
+  --pilot-key engagement_push_v1_2026_08
+
+swift run SnapOrthoBackend enroll-notification-pilot \
+  --pilot-key engagement_push_v1_2026_08 --commit
+```
+
+Never reuse a pilot key or replace users after the cohort is frozen. Set the same key as
+`NOTIFICATION_PILOT_KEY`; candidate generation and dispatch both reject users who are not
+active treatment members. Holdout users remain queryable for outcome analysis but receive
+no growth notifications.
 
 ### Staged activation
 
@@ -131,6 +157,7 @@ NOTIFICATION_AUTOMATION_ENABLED=false
 NOTIFICATION_AUTOMATION_DRY_RUN=true
 NOTIFICATION_GENERATION_LIMIT=10
 NOTIFICATION_DISPATCH_LIMIT=10
+NOTIFICATION_PILOT_KEY=engagement_push_v1_2026_08
 ```
 
 Seed templates once with

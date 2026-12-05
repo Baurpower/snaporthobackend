@@ -265,13 +265,33 @@ struct NotificationCandidateTests {
         #expect(CandidateRanking.canSendRespectingDailyCap(category: .system, sendsToday: 99))
     }
 
-    @Test("Weekly cap blocks the 4th non-system send")
-    func weeklyCapBlocksFourthSend() {
+    @Test("Weekly cap blocks the second non-system send")
+    func weeklyCapBlocksSecondSend() {
         #expect(CandidateRanking.canSendRespectingWeeklyCap(
-            category: .learning, isConversionType: false, sendsThisWeek: 2, conversionSendsThisWeek: 0
+            category: .learning, isConversionType: false, sendsThisWeek: 0, conversionSendsThisWeek: 0
         ))
         #expect(!CandidateRanking.canSendRespectingWeeklyCap(
-            category: .learning, isConversionType: false, sendsThisWeek: 3, conversionSendsThisWeek: 0
+            category: .learning, isConversionType: false, sendsThisWeek: 1, conversionSendsThisWeek: 0
+        ))
+    }
+
+    @Test("Rolling cap blocks at 167 hours and permits at 168 hours")
+    func rollingSevenDayBoundary() {
+        let now = Date()
+        #expect(!CandidateRanking.canSendRespectingRollingCap(
+            category: .learning,
+            lastSuccessfulGrowthSendAt: now.addingTimeInterval(-167 * 3600),
+            now: now
+        ))
+        #expect(CandidateRanking.canSendRespectingRollingCap(
+            category: .learning,
+            lastSuccessfulGrowthSendAt: now.addingTimeInterval(-168 * 3600),
+            now: now
+        ))
+        #expect(CandidateRanking.canSendRespectingRollingCap(
+            category: .system,
+            lastSuccessfulGrowthSendAt: now,
+            now: now
         ))
     }
 

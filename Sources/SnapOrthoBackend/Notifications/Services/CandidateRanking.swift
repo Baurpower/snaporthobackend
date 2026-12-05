@@ -130,7 +130,7 @@ enum CandidateRanking {
     // MARK: - Caps
 
     static let maxSendsPerDay = 1
-    static let maxSendsPerWeek = 3
+    static let maxSendsPerWeek = 1
     static let maxConversionSendsPerWeek = 1
 
     /// system bypasses every cap, matching `NotificationCategory.bypassesFrequencyCap`.
@@ -148,5 +148,18 @@ enum CandidateRanking {
         if category.bypassesFrequencyCap { return true }
         if isConversionType && conversionSendsThisWeek >= maxConversionSendsPerWeek { return false }
         return sendsThisWeek < maxSendsPerWeek
+    }
+
+    static func canSendRespectingRollingCap(
+        category: NotificationCategory,
+        lastSuccessfulGrowthSendAt: Date?,
+        now: Date = Date()
+    ) -> Bool {
+        if category.bypassesFrequencyCap { return true }
+        return !isWithinCooldown(
+            lastSentAt: lastSuccessfulGrowthSendAt,
+            cooldown: GrowthNotificationEligibility.rollingCap,
+            now: now
+        )
     }
 }

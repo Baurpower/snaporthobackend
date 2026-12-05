@@ -123,6 +123,8 @@ public func configure(_ app: Application) throws {
         app.migrations.add(CreateNotificationUserState(), to: .notifications)
         app.migrations.add(AddNotificationTypeToCandidates(), to: .notifications)
         app.migrations.add(AddGranularHoldoutColumns(), to: .notifications)
+        app.migrations.add(CreateNotificationPilotEnrollments(), to: .notifications)
+        app.migrations.add(HardenNotificationExperimentSchema(), to: .notifications)
     }
 
     try app.autoMigrate().wait()
@@ -253,8 +255,15 @@ public func configure(_ app: Application) throws {
     app.asyncCommands.use(SeedNotificationTemplatesCommand(), as: SeedNotificationTemplatesCommand.name)
     app.asyncCommands.use(GenerateLearningCandidatesCommand(), as: GenerateLearningCandidatesCommand.name)
     app.asyncCommands.use(ProcessScheduledNotificationsCommand(), as: ProcessScheduledNotificationsCommand.name)
+    app.asyncCommands.use(EnrollNotificationPilotCommand(), as: EnrollNotificationPilotCommand.name)
 
     let notificationAutomation = NotificationAutomationConfig.load()
+    if app.environment == .production,
+       notificationAutomation.enabled,
+       notificationAutomation.pilotKey?.isEmpty != false {
+        app.logger.critical("❌ NOTIFICATION_PILOT_KEY is required when notification automation is enabled")
+        throw Abort(.internalServerError)
+    }
     app.storage[NotificationAutomationConfigStorageKey.self] = notificationAutomation
     app.logger.info(
         """
